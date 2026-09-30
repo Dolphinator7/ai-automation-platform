@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from uuid import uuid4
 
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
@@ -80,6 +81,8 @@ class WorkflowExecution(Base):
     status = Column(String(32), default="QUEUED", nullable=False)
     trigger_type = Column(String(32), nullable=False)
     idempotency_key = Column(String(255), nullable=True)
+    correlation_id = Column(String(255), nullable=False, default=lambda: str(uuid4()))
+    payload = Column(JSON, nullable=True)
     retry_count = Column(Integer, default=0, nullable=False)
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)

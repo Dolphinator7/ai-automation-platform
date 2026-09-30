@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Workflow, WorkflowExecution, WorkflowStepExecution, WorkflowVersion
@@ -32,6 +33,20 @@ class WorkflowExecutionService:
             raise PermissionError("TENANT_SCOPE_VIOLATION")
         return execution
 
+    def get_execution_by_idempotency_key(
+        self,
+        *,
+        tenant_id: str,
+        workflow_id: str,
+        idempotency_key: str,
+    ) -> WorkflowExecution | None:
+        return (
+            self.db.query(WorkflowExecution)
+            .filter_by(tenant_id=tenant_id, workflow_id=workflow_id, idempotency_key=idempotency_key)
+            .order_by(WorkflowExecution.created_at.desc())
+            .first()
+        )
+
     def enqueue_execution(
         self,
         tenant_id: str,
@@ -39,16 +54,19 @@ class WorkflowExecutionService:
         trigger_type: str,
         idempotency_key: str | None = None,
         created_by: str | None = None,
+        correlation_id: str | None = None,
+        payload: dict | list | None = None,
     ) -> WorkflowExecution:
         workflow = self._workflow_for_execution(tenant_id, workflow_id)
         if workflow.status != "ACTIVE":
             raise ValueError("WORKFLOW_INACTIVE")
 
-        if idempotency_key:
-            existing = (
-                self.db.query(WorkflowExecution)
-                .filter_by(tenant_id=tenant_id, workflow_id=workflow_id, idempotency_key=idempotency_key)
-                .first()
+        normalized_idempotency_key = idempotency_key.strip() if isinstance(idempotency_key, str) else None
+        if normalized_idempotency_key:
+            existing = self.get_execution_by_idempotency_key(
+                tenant_id=tenant_id,
+                workflow_id=workflow_id,
+                idempotency_key=normalized_idempotency_key,
             )
             if existing is not None:
                 raise ValueError("IDEMPOTENCY_CONFLICT")
@@ -60,7 +78,9 @@ class WorkflowExecutionService:
             workflow_version_id=workflow.current_version_id,
             status="QUEUED",
             trigger_type=trigger_type,
-            idempotency_key=idempotency_key,
+            idempotency_key=normalized_idempotency_key,
+            correlation_id=(correlation_id or str(uuid4())).strip() or str(uuid4()),
+            payload=payload or {},
             retry_count=0,
             created_at=datetime.now(timezone.utc),
         )
@@ -70,10 +90,10 @@ class WorkflowExecutionService:
         logger.info(
             "workflow_execution_queued",
             extra={
-                "request_id": str(uuid4()),
                 "tenant_id": tenant_id,
                 "workflow_id": workflow_id,
                 "execution_id": execution.id,
+                "correlation_id": execution.correlation_id,
             },
         )
         return execution

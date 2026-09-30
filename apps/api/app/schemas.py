@@ -35,6 +35,15 @@ class WorkflowExecutionRetryRequest(BaseModel):
     reason: str | None = None
 
 
+class WebhookExecutionResponse(BaseModel):
+    execution_id: str
+    workflow_id: str
+    workflow_version: int
+    status: str
+    correlation_id: str
+    idempotency_key: str | None = None
+
+
 class ErrorBody(BaseModel):
     code: str
     message: str

@@ -21,6 +21,8 @@ def execution_payload(execution: WorkflowExecution) -> dict:
         "status": execution.status,
         "trigger_type": execution.trigger_type,
         "idempotency_key": execution.idempotency_key,
+        "correlation_id": execution.correlation_id,
+        "payload": execution.payload,
         "retry_count": execution.retry_count,
         "started_at": execution.started_at.isoformat() if execution.started_at else None,
         "completed_at": execution.completed_at.isoformat() if execution.completed_at else None,

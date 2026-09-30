@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.routes.executions import router as executions_router
+from app.api.routes.webhooks import router as webhooks_router
 from app.api.routes.workflows import router as workflows_router
 from app.config import settings
 
@@ -30,6 +31,7 @@ app.add_middleware(
 
 app.include_router(workflows_router, prefix="/api/v1")
 app.include_router(executions_router, prefix="/api/v1")
+app.include_router(webhooks_router, prefix="/api/v1")
 
 
 @app.exception_handler(HTTPException)
