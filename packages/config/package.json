@@ -1,0 +1,12 @@
+{
+  "name": "@atlas-ops/config",
+  "version": "0.1.0",
+  "private": true,
+  "files": ["./**/*"],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.base.json"
+  },
+  "devDependencies": {
+    "typescript": "5.5.4"
+  }
+}

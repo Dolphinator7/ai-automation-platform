@@ -1,0 +1,42 @@
+# Node / Frontend
+node_modules/
+.next/
+out/
+.npm/
+.pnpm-store/
+coverage/
+*.tsbuildinfo
+yarn.lock
+
+# Python / Backend
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.env
+.env.local
+.env.*
+!.env.example
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.rubynod/
+
+# Build / Dist
+dist/
+build/
+*.log
+
+# Docker / Compose
+postgres_data/
+
+# Misc
+*.swp
+*.swo
+
+# Test outputs
+junit.xml
