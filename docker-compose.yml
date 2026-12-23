@@ -3,62 +3,174 @@ version: "3.9"
 services:
   postgres:
     image: postgres:15-alpine
-    container_name: atlasops-postgres
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-atlasops}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    networks:
+      - backend
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d atlasops"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 10s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
 
   api:
     build:
       context: ./apps/api
       dockerfile: Dockerfile
-    container_name: atlasops-api
+
     environment:
-      APP_ENV: ${APP_ENV:-development}
-      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/atlasops}
+      APP_ENV: ${APP_ENV:?Set APP_ENV explicitly to production or local development}
+      AUTH_MODE: ${APP_ENV:?Set APP_ENV explicitly to production or local development}
+      AUTH_REGISTRATION_ENABLED: ${AUTH_REGISTRATION_ENABLED:-}
+      AUTH_SESSION_TTL_HOURS: ${AUTH_SESSION_TTL_HOURS:-12}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      DATABASE_SSL_ROOT_CERT: ${DATABASE_SSL_ROOT_CERT:-}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-}
+      RATE_LIMIT_REDIS_URL: ${RATE_LIMIT_REDIS_URL:-}
+      RATE_LIMIT_KEY_SECRET: ${RATE_LIMIT_KEY_SECRET:-}
+      RATE_LIMIT_AUTH_LOGIN_LIMIT: ${RATE_LIMIT_AUTH_LOGIN_LIMIT:-10}
+      RATE_LIMIT_AUTH_LOGIN_WINDOW_SECONDS: ${RATE_LIMIT_AUTH_LOGIN_WINDOW_SECONDS:-60}
+      RATE_LIMIT_AUTH_REGISTER_LIMIT: ${RATE_LIMIT_AUTH_REGISTER_LIMIT:-5}
+      RATE_LIMIT_AUTH_REGISTER_WINDOW_SECONDS: ${RATE_LIMIT_AUTH_REGISTER_WINDOW_SECONDS:-3600}
+      RATE_LIMIT_AUTH_SESSION_LIMIT: ${RATE_LIMIT_AUTH_SESSION_LIMIT:-60}
+      RATE_LIMIT_AUTH_SESSION_WINDOW_SECONDS: ${RATE_LIMIT_AUTH_SESSION_WINDOW_SECONDS:-60}
+      RATE_LIMIT_WEBHOOK_LIMIT: ${RATE_LIMIT_WEBHOOK_LIMIT:-60}
+      RATE_LIMIT_WEBHOOK_WINDOW_SECONDS: ${RATE_LIMIT_WEBHOOK_WINDOW_SECONDS:-60}
+      RATE_LIMIT_WORKFLOW_LIMIT: ${RATE_LIMIT_WORKFLOW_LIMIT:-30}
+      RATE_LIMIT_WORKFLOW_WINDOW_SECONDS: ${RATE_LIMIT_WORKFLOW_WINDOW_SECONDS:-60}
+      RATE_LIMIT_AI_WORKFLOW_LIMIT: ${RATE_LIMIT_AI_WORKFLOW_LIMIT:-5}
+      RATE_LIMIT_AI_WORKFLOW_WINDOW_SECONDS: ${RATE_LIMIT_AI_WORKFLOW_WINDOW_SECONDS:-60}
+      RATE_LIMIT_EVALUATION_LIMIT: ${RATE_LIMIT_EVALUATION_LIMIT:-3}
+      RATE_LIMIT_EVALUATION_WINDOW_SECONDS: ${RATE_LIMIT_EVALUATION_WINDOW_SECONDS:-3600}
       AI_PROVIDER: ${AI_PROVIDER:-openai}
       AI_MODEL: ${AI_MODEL:-gpt-4o-mini}
-      JWT_SECRET: ${JWT_SECRET:-development-secret}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      AI_BASE_URL: ${AI_BASE_URL:-https://api.openai.com/v1}
+      ATLASOPS_AI_TIMEOUT_SECONDS: ${ATLASOPS_AI_TIMEOUT_SECONDS:-20}
+      ATLASOPS_AI_RETRY_COUNT: ${ATLASOPS_AI_RETRY_COUNT:-1}
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS explicitly}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ATLASOPS_WORKER_POLL_SECONDS: ${ATLASOPS_WORKER_POLL_SECONDS:-1}
+      ATLASOPS_WORKER_LEASE_SECONDS: ${ATLASOPS_WORKER_LEASE_SECONDS:-900}
+      ATLASOPS_WORKER_MAX_ATTEMPTS: ${ATLASOPS_WORKER_MAX_ATTEMPTS:-3}
+      ATLASOPS_WORKER_RETRY_BASE_SECONDS: ${ATLASOPS_WORKER_RETRY_BASE_SECONDS:-1}
+      ATLASOPS_WORKER_RETRY_MAX_SECONDS: ${ATLASOPS_WORKER_RETRY_MAX_SECONDS:-30}
+      ATLASOPS_SCHEDULER_POLL_SECONDS: ${ATLASOPS_SCHEDULER_POLL_SECONDS:-30}
+      CREDENTIAL_ENCRYPTION_KEYS: ${CREDENTIAL_ENCRYPTION_KEYS:-}
+      CREDENTIAL_ENCRYPTION_KEY_VERSION: ${CREDENTIAL_ENCRYPTION_KEY_VERSION:-v1}
     depends_on:
       postgres:
         condition: service_healthy
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
+    networks:
+      - frontend
+      - backend
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 15s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+  worker:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+
+    command: ["python", "-m", "app.worker"]
+    networks:
+      - backend
+    environment:
+      APP_ENV: ${APP_ENV:?Set APP_ENV explicitly to production or local development}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      DATABASE_SSL_ROOT_CERT: ${DATABASE_SSL_ROOT_CERT:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS explicitly}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ATLASOPS_WORKER_ID: ${ATLASOPS_WORKER_ID:-atlasops-local-worker}
+      ATLASOPS_WORKER_POLL_SECONDS: ${ATLASOPS_WORKER_POLL_SECONDS:-1}
+      ATLASOPS_WORKER_LEASE_SECONDS: ${ATLASOPS_WORKER_LEASE_SECONDS:-900}
+      ATLASOPS_WORKER_MAX_ATTEMPTS: ${ATLASOPS_WORKER_MAX_ATTEMPTS:-3}
+      ATLASOPS_WORKER_RETRY_BASE_SECONDS: ${ATLASOPS_WORKER_RETRY_BASE_SECONDS:-1}
+      ATLASOPS_WORKER_RETRY_MAX_SECONDS: ${ATLASOPS_WORKER_RETRY_MAX_SECONDS:-30}
+      CREDENTIAL_ENCRYPTION_KEYS: ${CREDENTIAL_ENCRYPTION_KEYS:-}
+      CREDENTIAL_ENCRYPTION_KEY_VERSION: ${CREDENTIAL_ENCRYPTION_KEY_VERSION:-v1}
+      AI_PROVIDER: ${AI_PROVIDER:-openai}
+      AI_MODEL: ${AI_MODEL:-gpt-4o-mini}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      AI_BASE_URL: ${AI_BASE_URL:-https://api.openai.com/v1}
+      ATLASOPS_AI_TIMEOUT_SECONDS: ${ATLASOPS_AI_TIMEOUT_SECONDS:-20}
+      ATLASOPS_AI_RETRY_COUNT: ${ATLASOPS_AI_RETRY_COUNT:-1}
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 60s
+
+  scheduler:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+
+    command: ["python", "-m", "app.triggers.scheduler"]
+    networks:
+      - backend
+    environment:
+      APP_ENV: ${APP_ENV:?Set APP_ENV explicitly to production or local development}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      DATABASE_SSL_ROOT_CERT: ${DATABASE_SSL_ROOT_CERT:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS explicitly}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ATLASOPS_SCHEDULER_POLL_SECONDS: ${ATLASOPS_SCHEDULER_POLL_SECONDS:-30}
+      CREDENTIAL_ENCRYPTION_KEYS: ${CREDENTIAL_ENCRYPTION_KEYS:-}
+      CREDENTIAL_ENCRYPTION_KEY_VERSION: ${CREDENTIAL_ENCRYPTION_KEY_VERSION:-v1}
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 30s
 
   web:
     build:
       context: ./apps/web
       dockerfile: Dockerfile
-    container_name: atlasops-web
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${API_URL:-http://localhost:8000}
+        NEXT_PUBLIC_AUTH_MODE: ${APP_ENV:?Set APP_ENV explicitly to production or local development}
+        NEXT_PUBLIC_APP_ENV: ${APP_ENV:?Set APP_ENV explicitly to production or local development}
+        NEXT_PUBLIC_TENANT_ID: ${NEXT_PUBLIC_TENANT_ID:-demo-tenant}
+
     environment:
-      NEXT_PUBLIC_API_URL: ${API_URL:-http://localhost:8000}
-      NEXT_PUBLIC_APP_ENV: ${APP_ENV:-development}
+      NEXT_PUBLIC_API_BASE_URL: ${API_URL:-http://localhost:8000}
+      NEXT_PUBLIC_TENANT_ID: ${NEXT_PUBLIC_TENANT_ID:-demo-tenant}
+      NEXT_PUBLIC_AUTH_MODE: ${APP_ENV:?Set APP_ENV explicitly to production or local development}
+      NEXT_PUBLIC_APP_ENV: ${APP_ENV:?Set APP_ENV explicitly to production or local development}
     depends_on:
       api:
         condition: service_started
     ports:
-      - "3000:3000"
+      - "127.0.0.1:${WEB_HOST_PORT:-3000}:3000"
+    networks:
+      - frontend
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000"]
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 15s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
 
 volumes:
   postgres_data:
+
+networks:
+  frontend:
+  backend:

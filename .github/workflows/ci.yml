@@ -39,13 +39,11 @@ jobs:
         run: npm run typecheck
 
       - name: Run backend tests
-        run: pytest apps/api/tests -q
+        working-directory: apps/api
+        run: python -m pytest tests -q
+
+      - name: Run frontend tests
+        run: npm run test
 
       - name: Build frontend
         run: npm run build --workspace apps/web
-
-      - name: Validate database configuration
-        run: python - <<'PY'
-          import os
-          print('DATABASE_URL' in os.environ or True)
-        PY

@@ -68,7 +68,7 @@ uvicorn app.main:app --port 8000
 **2. Start the website** in a second terminal, from the project folder:
 
 ```bash
-npm install --legacy-peer-deps
+npm install
 npm run dev:web
 ```
 
@@ -83,7 +83,7 @@ cd apps/api
 python -m pytest
 ```
 
-The tests cover workflows, the job queue, approvals, credentials, webhooks, scheduling, evaluations, sign-in and rate limits.
+225 API tests cover workflows, the job queue, approvals, credentials, webhooks, scheduling, evaluations, sign-in and rate limits. GitHub runs them on every change, along with the website's checks and build.
 
 ## Built with
 
@@ -92,7 +92,8 @@ The tests cover workflows, the job queue, approvals, credentials, webhooks, sche
 | Website | Next.js, React, TypeScript |
 | API and worker | Python, FastAPI, SQLAlchemy, Alembic |
 | Database | PostgreSQL, or SQLite for the demo |
-| Tests | pytest |
+| Rate limits | Redis, optional |
+| Tests | pytest, GitHub Actions |
 
 ## Project structure
 
@@ -105,6 +106,10 @@ apps/web/                    Website
 scripts/seed_demo.py         Demo data
 docs/                        More detail
 ```
+
+## More detail
+
+[Architecture](ARCHITECTURE.md) · [Workflows](docs/WORKFLOWS.md) · [AI and evaluation](docs/AI.md) · [API](docs/API.md) · [Deployment](docs/DEPLOYMENT.md) · [Security](SECURITY.md) · [Roadmap](docs/ROADMAP.md)
 
 ## Current limits
 
