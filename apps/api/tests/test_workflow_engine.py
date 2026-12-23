@@ -9,7 +9,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database import Base, get_db
 from app.main import app
-from app.models import Tenant, User, Workflow, WorkflowExecution, WorkflowVersion
+from app.models import Tenant, User, Workflow, WorkflowExecution, WorkflowStepExecution, WorkflowVersion
 from app.services.workflow_execution import WorkflowExecutionService
 from app.services.workflow_service import WorkflowService
 from app.workflow_validation import WorkflowValidationError, validate_workflow_definition
@@ -31,15 +31,32 @@ def test_validate_workflow_definition_accepts_valid_definition() -> None:
     payload = {
         "trigger": {"type": "manual"},
         "steps": [
-            {"id": "validate_lead", "type": "transform", "config": {"field": "lead_score"}},
-            {"id": "notify_sales", "type": "notification", "config": {"channel": "slack"}},
+            {"id": "lookup", "type": "HTTP_REQUEST", "config": {"url": "https://api.example.com/leads"}},
+            {"id": "classify", "type": "AI_CLASSIFY", "config": {"text": "lead", "labels": ["QUALIFIED", "UNQUALIFIED"]}},
         ],
     }
 
     validated = validate_workflow_definition(payload)
 
     assert validated["trigger"]["type"] == "manual"
-    assert [step["id"] for step in validated["steps"]] == ["validate_lead", "notify_sales"]
+    assert [step["id"] for step in validated["steps"]] == ["lookup", "classify"]
+
+
+@pytest.mark.parametrize("step_type", ["transform", "condition", "notification", "webhook", "ai", "approval"])
+def test_validate_workflow_definition_rejects_unimplemented_legacy_steps(step_type: str) -> None:
+    payload = {
+        "trigger": {"type": "manual"},
+        "steps": [{"id": "legacy", "type": step_type, "config": {}}],
+    }
+
+    with pytest.raises(WorkflowValidationError) as exc_info:
+        validate_workflow_definition(payload)
+
+    assert exc_info.value.errors == [{
+        "code": "STEP_TYPE_UNSUPPORTED",
+        "path": "steps[0].type",
+        "message": f"Step type '{step_type}' is not implemented. Use a registered workflow action.",
+    }]
 
 
 def test_validate_workflow_definition_rejects_invalid_step_type() -> None:
@@ -66,7 +83,7 @@ def test_workflow_service_creates_version_and_preserves_history(db_session) -> N
         created_by=user.id,
         definition={
             "trigger": {"type": "manual"},
-            "steps": [{"id": "validate", "type": "transform", "config": {"field": "score"}}],
+            "steps": [{"id": "validate", "type": "HTTP_REQUEST", "config": {"url": "https://api.example.com/score"}}],
         },
     )
 
@@ -81,8 +98,8 @@ def test_workflow_service_creates_version_and_preserves_history(db_session) -> N
         definition={
             "trigger": {"type": "manual"},
             "steps": [
-                {"id": "validate", "type": "transform", "config": {"field": "score"}},
-                {"id": "notify", "type": "notification", "config": {"channel": "email"}},
+                {"id": "validate", "type": "HTTP_REQUEST", "config": {"url": "https://api.example.com/score"}},
+                {"id": "classify", "type": "AI_CLASSIFY", "config": {"text": "score", "labels": ["HIGH", "LOW"]}},
             ],
         },
     )
@@ -94,7 +111,7 @@ def test_workflow_service_creates_version_and_preserves_history(db_session) -> N
     assert workflow_v2.version == max(v.version for v in versions)
 
 
-def test_execution_service_runs_successful_execution_and_tracks_steps(db_session) -> None:
+def test_execution_service_fails_legacy_noop_steps_before_execution(db_session) -> None:
     tenant = Tenant(id=str(uuid4()), name="Acme", slug="acme", status="ACTIVE")
     user = User(id=str(uuid4()), tenant_id=tenant.id, email="ops@acme.com", display_name="Ops User", role="OWNER", status="ACTIVE")
     workflow = Workflow(
@@ -134,10 +151,11 @@ def test_execution_service_runs_successful_execution_and_tracks_steps(db_session
 
     assert execution.status == "QUEUED"
     final_execution = service.execute_execution(execution.id, tenant_id=tenant.id)
-    assert final_execution.status == "COMPLETED"
-    assert db_session.query(WorkflowExecution).filter_by(id=execution.id).one().status == "COMPLETED"
-    step_count = db_session.query(WorkflowExecution).count()
-    assert step_count >= 1
+    assert final_execution.status == "FAILED"
+    assert final_execution.error_code == "STEP_TYPE_UNSUPPORTED"
+    assert "not implemented" in final_execution.error_message
+    assert db_session.query(WorkflowExecution).filter_by(id=execution.id).one().status == "FAILED"
+    assert db_session.query(WorkflowStepExecution).filter_by(execution_id=execution.id).count() == 0
 
 
 def test_execution_service_rejects_duplicate_idempotency_key(db_session) -> None:
@@ -157,7 +175,7 @@ def test_execution_service_rejects_duplicate_idempotency_key(db_session) -> None
         version=1,
         definition={
             "trigger": {"type": "manual"},
-            "steps": [{"id": "validate", "type": "transform", "config": {"field": "amount"}}],
+            "steps": [{"id": "validate", "type": "HTTP_REQUEST", "config": {"url": "https://api.example.com/amount"}}],
         },
         created_by=user.id,
     )

@@ -1,107 +1,116 @@
 # AtlasOps
 
-AtlasOps is a production-oriented AI automation control centre for operational teams that need deterministic workflow automation, AI-assisted decisions, human approval, and full observability.
+A platform for automating routine work with AI while keeping people in charge. It runs workflows step by step, pauses risky steps until someone else approves them, and scores AI answers against known results.
 
-## Product positioning
+![AtlasOps home page](docs/screenshots/home.png)
 
-AtlasOps is designed for teams that want to automate repetitive operational work without surrendering control. It combines workflow orchestration, AI decision support, approval gates, integrations, and audit trails in a single SaaS-ready foundation.
+## What it does
 
-## Core value
+### Build and publish workflows
 
-- AI-assisted triage, classification, summarisation, and recommendation
-- Deterministic automation for standard business rules
-- Human approval for consequential actions
-- Multi-tenant architecture with secure isolation
-- Workflow execution history, retries, and failure management
-- Auditability for operational decisions and system actions
+Workflows combine AI classification, AI data extraction, web requests and Slack messages. Edits stay in a draft until you publish them, and earlier versions are kept.
 
-## Repository structure
+![Three published demo workflows with their status, version and last run](docs/screenshots/workflows.png)
+
+### Pause for approval
+
+Any step can require approval. The person who started the run can't approve it themselves, so a second person always checks.
+
+![A high-risk refund step waiting for approval](docs/screenshots/approval.png)
+
+### Follow every run
+
+Each run records its steps, timing, retries and events.
+
+![A finished run with its status and step timeline](docs/screenshots/run.png)
+
+### Test the AI before trusting it
+
+Run a set of examples with known answers and get accuracy, precision, recall and F1. A quality gate checks the score against the minimum you set.
+
+![An evaluation that scored 80%: four examples right and one wrong](docs/screenshots/evaluation.png)
+
+## How it works
 
 ```text
-/
-├── apps/
-│   ├── web/
-│   └── api/
-├── packages/
-│   ├── shared/
-│   ├── config/
-│   └── ui/
-├── workflows/
-├── docs/
-├── infra/
-├── scripts/
-├── tests/
-├── .github/
-│   └── workflows/
-├── .env.example
-├── .gitignore
-├── ARCHITECTURE.md
-├── SECURITY.md
-├── CONTRIBUTING.md
-├── README.md
-├── docker-compose.yml
-├── LICENSE
-└── package.json
+Next.js web app
+      |
+FastAPI  ->  database (workflows, runs, approvals, job queue)
+                 |
+              Worker  ->  AI provider, web requests, Slack
 ```
 
-## Architecture summary
+The API saves each run as a job and replies straight away. A worker picks up the job, holds a timed claim on it and retries temporary failures. If a worker stops, another can take over when the claim expires.
 
-AtlasOps follows a modular monolith architecture. The frontend uses Next.js for a polished B2B dashboard. The backend uses FastAPI with PostgreSQL, SQLAlchemy, and Pydantic. Workflow orchestration, AI processing, approvals, integrations, and audit logging remain logically separated while sharing a common tenant-aware domain model.
+## Safety
 
-## Local setup
+- **Secrets:** saved credentials are encrypted and never shown again
+- **Web requests:** private and internal network addresses are blocked
+- **Webhooks:** requests can be signed, so fakes are rejected
+- **AI answers:** checked against a fixed structure before a workflow uses them
+- **Access:** each organisation sees only its own data, with roles and permissions
+- **Limits:** sign-in, webhooks, runs and AI use are rate limited
 
-### Prerequisites
+## Run the demo
 
-- Node.js 20+
-- Python 3.11+
-- PostgreSQL 15+
-- Docker and Docker Compose
+You need Python 3.11+ and Node.js 20+. No AI key is needed.
 
-### Install dependencies
+**1. Start the API with demo data**
 
 ```bash
-npm install
-python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -r apps/api/requirements.txt
+cd apps/api
+export AI_PROVIDER=DEMO DATABASE_URL=sqlite:///./demo.db
+python ../../scripts/seed_demo.py
+uvicorn app.main:app --port 8000
 ```
 
-### Configure environment
+**2. Start the website** in a second terminal, from the project folder:
 
 ```bash
-cp .env.example .env
-```
-
-Then adjust values for your local environment.
-
-### Start the stack
-
-```bash
-docker compose up -d postgres
+npm install --legacy-peer-deps
 npm run dev:web
-npm run dev:api
 ```
 
-## Demo mode
+Open http://localhost:3000. The API docs are at http://localhost:8000/docs.
 
-The product includes demo data for a client-facing walkthrough. Synthetic tenant, workflow, execution, approval, and AI decision records are intentionally labeled as demo data and must never be mistaken for real customer data.
+The demo AI follows fixed rules and never calls a real model, so its score only shows how evaluation works. New runs you start also need the worker (`python -m app.worker` in `apps/api`) and, for AI steps, a real provider: set `AI_PROVIDER=openai` and `OPENAI_API_KEY`.
 
-## Security and compliance
+## Tests
 
-This project includes a secure-by-default design with tenant isolation, identity-bound requests, audit logging, and explicit approval gates. See [SECURITY.md](SECURITY.md) for details.
+```bash
+cd apps/api
+python -m pytest
+```
 
-## Documentation
+The tests cover workflows, the job queue, approvals, credentials, webhooks, scheduling, evaluations, sign-in and rate limits.
 
-- [ARCHITECTURE.md](ARCHITECTURE.md)
-- [docs/API.md](docs/API.md)
-- [docs/WORKFLOWS.md](docs/WORKFLOWS.md)
-- [docs/AI.md](docs/AI.md)
-- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+## Built with
 
-## Roadmap
+| Area | Tools |
+| --- | --- |
+| Website | Next.js, React, TypeScript |
+| API and worker | Python, FastAPI, SQLAlchemy, Alembic |
+| Database | PostgreSQL, or SQLite for the demo |
+| Tests | pytest |
 
-Phase 1 establishes the repository foundation, documentation, configuration, and realistic project structure. Later phases add workflow execution, AI provider abstraction, approvals, integrations, and demo workflow packs.
+## Project structure
+
+```text
+apps/api/app/actions/        AI and web request steps
+apps/api/app/services/       Workflows, queue, approvals and evaluations
+apps/api/app/triggers/       Manual, scheduled and webhook starts
+apps/api/app/worker.py       Runs queued jobs
+apps/web/                    Website
+scripts/seed_demo.py         Demo data
+docs/                        More detail
+```
+
+## Current limits
+
+- Slack is the only ready-made integration. Other services use the web request step
+- It hasn't been used in production
 
 ## License
 
-This project is licensed under the MIT License.
+MIT

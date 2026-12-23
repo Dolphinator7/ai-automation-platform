@@ -40,3 +40,4 @@ postgres_data/
 
 # Test outputs
 junit.xml
+*.db

@@ -1,23 +1,30 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
+import time
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 
-from app.models import Tenant, User, Workflow, WorkflowExecution, WorkflowVersion
+from app.models import ExecutionJob, Tenant, User, Workflow, WorkflowExecution, WorkflowStepExecution, WorkflowVersion
 from app.services.workflow_execution import WorkflowExecutionService
 
 
 class MockRequest:
     def __init__(self, payload: bytes | str, headers: dict[str, str] | None = None):
         self._payload = payload.encode() if isinstance(payload, str) else payload
-        self.headers = headers or {}
+        self.headers = {"Content-Type": "application/json", **(headers or {})}
+        self.chunks = [self._payload]
+        self.chunks_read = 0
 
-    async def body(self) -> bytes:
-        return self._payload
+    async def stream(self):
+        for chunk in self.chunks:
+            self.chunks_read += 1
+            yield chunk
 
 
 @pytest.fixture
@@ -61,7 +68,7 @@ def seed_active_workflow(session, tenant_id: str, workflow_name: str = "Lead int
         version=1,
         definition={
             "trigger": {"type": "webhook"},
-            "steps": [{"id": "validate", "type": "transform", "config": {"field": "score"}}],
+            "steps": [{"id": "validate", "type": "HTTP_REQUEST", "config": {"url": "https://api.example.com/validate"}}],
         },
         created_by=user.id,
     )
@@ -82,6 +89,24 @@ def test_webhook_requires_existing_workflow(db_session) -> None:
 
     assert exc_info.value.status_code == 404
     assert exc_info.value.detail["code"] == "WORKFLOW_NOT_FOUND"
+
+
+def test_webhook_rejects_oversized_stream_without_reading_remaining_chunks() -> None:
+    from app.api.routes.webhooks import MAX_WEBHOOK_PAYLOAD_BYTES, read_json_payload
+
+    assert 1_200_000 > MAX_WEBHOOK_PAYLOAD_BYTES
+    for chunks, expected_chunks_read in (
+        ([b"x" * 600_000, b"x" * 600_000, b'{"unread":true}'], 2),
+        ([b"x" * 1_200_000, b'{"unread":true}'], 1),
+    ):
+        request = MockRequest(b"")
+        request.chunks = chunks
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(read_json_payload(request))
+
+        assert exc_info.value.status_code == 413
+        assert exc_info.value.detail["code"] == "WEBHOOK_PAYLOAD_TOO_LARGE"
+        assert request.chunks_read == expected_chunks_read
 
 
 def test_webhook_rejects_unpublished_workflow(db_session) -> None:
@@ -139,9 +164,11 @@ def test_webhook_accepts_valid_published_workflow(db_session) -> None:
 
     assert response["workflow_id"] == workflow.id
     assert response["workflow_version"] == 1
-    assert response["status"] == "COMPLETED"
+    assert response["status"] == "QUEUED"
     assert response["correlation_id"] == "corr-123"
     assert response["execution_id"]
+    assert db_session.query(ExecutionJob).filter_by(execution_id=response["execution_id"], status="QUEUED").count() == 1
+    assert db_session.query(WorkflowStepExecution).filter_by(execution_id=response["execution_id"]).count() == 0
 
 
 def test_webhook_rejects_missing_json_payload(db_session) -> None:
@@ -156,6 +183,75 @@ def test_webhook_rejects_missing_json_payload(db_session) -> None:
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail["code"] == "WEBHOOK_INVALID_JSON"
+
+
+def test_webhook_rejects_unsupported_content_type(db_session) -> None:
+    from app.api.routes.webhooks import trigger_workflow_webhook
+
+    tenant_id = str(uuid4())
+    workflow = seed_active_workflow(db_session, tenant_id)
+    request = MockRequest("{}", headers={"Content-Type": "text/plain"})
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(trigger_workflow_webhook(workflow.id, request=request, db=db_session, tenant_id=tenant_id))
+    assert exc_info.value.status_code == 415
+    assert exc_info.value.detail["code"] == "WEBHOOK_CONTENT_TYPE_UNSUPPORTED"
+
+
+def test_signed_webhook_uses_tenant_credential_timestamp_and_idempotency(db_session, monkeypatch) -> None:
+    from cryptography.fernet import Fernet
+    from app.config import settings
+    from app.services.credential_service import CredentialService
+    from app.models import AuditEvent
+    from app.api.routes.webhooks import trigger_workflow_webhook
+
+    monkeypatch.setattr(settings, "credential_encryption_keys", [Fernet.generate_key().decode()])
+    tenant_id = str(uuid4())
+    workflow = seed_active_workflow(db_session, tenant_id)
+    version = db_session.query(WorkflowVersion).filter_by(id=workflow.current_version_id).one()
+    credential = CredentialService(db_session).create(
+        tenant_id=tenant_id,
+        name="Webhook signing key",
+        provider="WEBHOOK",
+        secret_material={"X-Webhook-Secret": "signing-secret-value"},
+    )
+    version.definition = {
+        **version.definition,
+        "trigger": {"type": "webhook", "signature": {"type": "hmac_sha256", "credential_id": credential.id}},
+    }
+    db_session.commit()
+    body = json.dumps({"event": "lead.created"}, separators=(",", ":")).encode()
+    timestamp = str(int(time.time()))
+    signature = hmac.new(b"signing-secret-value", timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+    headers = {"Content-Type": "application/json", "X-Atlas-Timestamp": timestamp, "X-Atlas-Signature": f"sha256={signature}", "Idempotency-Key": "event-123"}
+    first = asyncio.run(trigger_workflow_webhook(workflow.id, request=MockRequest(body, headers=headers), db=db_session, tenant_id=tenant_id))
+    second = asyncio.run(trigger_workflow_webhook(workflow.id, request=MockRequest(body, headers=headers), db=db_session, tenant_id=tenant_id))
+    assert first["execution_id"] == second["execution_id"]
+    audit = db_session.query(AuditEvent).filter_by(event_type="trigger_received", entity_id=workflow.id).one()
+    assert audit.event_metadata["correlation_id"] == first["correlation_id"]
+    assert "signing-secret-value" not in json.dumps(audit.event_metadata)
+
+
+def test_signed_webhook_rejects_stale_signature_without_leaking_details(db_session, monkeypatch) -> None:
+    from cryptography.fernet import Fernet
+    from app.config import settings
+    from app.services.credential_service import CredentialService
+    from app.models import AuditEvent
+    from app.api.routes.webhooks import trigger_workflow_webhook
+
+    monkeypatch.setattr(settings, "credential_encryption_keys", [Fernet.generate_key().decode()])
+    tenant_id = str(uuid4())
+    workflow = seed_active_workflow(db_session, tenant_id)
+    version = db_session.query(WorkflowVersion).filter_by(id=workflow.current_version_id).one()
+    credential = CredentialService(db_session).create(tenant_id=tenant_id, name="Webhook key", provider="WEBHOOK", secret_material={"X-Webhook-Secret": "stale-secret"})
+    version.definition = {**version.definition, "trigger": {"type": "webhook", "signature": {"type": "hmac_sha256", "credential_id": credential.id}}}
+    db_session.commit()
+    request = MockRequest("{}", headers={"X-Atlas-Timestamp": str(int(time.time()) - 600), "X-Atlas-Signature": "sha256=invalid", "Idempotency-Key": "event-stale"})
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(trigger_workflow_webhook(workflow.id, request=request, db=db_session, tenant_id=tenant_id))
+    assert exc_info.value.status_code == 401
+    assert "stale-secret" not in str(exc_info.value.detail)
+    event = db_session.query(AuditEvent).filter_by(event_type="trigger_rejected", entity_id=workflow.id).one()
+    assert event.event_metadata["reason_code"] == "WEBHOOK_SIGNATURE_INVALID"
 
 
 def test_webhook_reuses_existing_execution_for_same_idempotency_key(db_session) -> None:
